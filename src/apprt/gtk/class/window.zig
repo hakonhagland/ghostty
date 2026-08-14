@@ -639,18 +639,27 @@ pub const Window = extern struct {
     /// There is deliberately no parent surface. A restored tab inherits
     /// nothing from whatever else is on screen; every value it has comes from
     /// the file.
+    ///
+    /// Returns the tab so the caller can reach its surface, or null in the
+    /// case that should never happen where the page holds something other
+    /// than a tab.
     pub fn restoreTab(self: *Self, saved: struct {
         working_directory: ?[:0]const u8 = null,
         title: ?[:0]const u8 = null,
         project: ?[:0]const u8 = null,
-    }) void {
+    }) ?*Tab {
         var overrides: Overrides = .none;
         overrides.working_directory = saved.working_directory;
-        const page = self.newTabPage(null, .tab, overrides);
-        const tab = gobject.ext.cast(Tab, page.getChild()) orelse return;
+
+        // The file's order is the order the user had. Honoring
+        // `window-new-tab-position` here would rewrite it.
+        const page = self.newTabPageAt(null, .tab, overrides, true);
+        const tab = gobject.ext.cast(Tab, page.getChild()) orelse return null;
 
         if (saved.project) |p| tab.setProject(p);
         if (saved.title) |t| tab.setTitleOverride(t);
+
+        return tab;
     }
 
     /// Select the tab at `index`, counting from zero. Out-of-range indices are
@@ -708,6 +717,22 @@ pub const Window = extern struct {
         context: apprt.surface.NewSurfaceContext,
         overrides: Overrides,
     ) *adw.TabPage {
+        return self.newTabPageAt(parent_, context, overrides, false);
+    }
+
+    /// `newTabPage`, with one more choice. `append` puts the tab at the end of
+    /// the bar regardless of what `window-new-tab-position` says. Session
+    /// restore needs this: it adds tabs in the order the file lists them, and
+    /// with `window-new-tab-position = current` each new tab would be inserted
+    /// straight after the selected one, so a restored window would come back
+    /// with its tabs in reverse.
+    fn newTabPageAt(
+        self: *Self,
+        parent_: ?*CoreSurface,
+        context: apprt.surface.NewSurfaceContext,
+        overrides: Overrides,
+        append: bool,
+    ) *adw.TabPage {
         const priv: *Private = self.private();
         const tab_view = priv.tab_view;
 
@@ -744,7 +769,9 @@ pub const Window = extern struct {
             // This should never happen.
             return tab_view.append(tab.as(gtk.Widget));
         };
-        const position = switch (config.@"window-new-tab-position") {
+        const position = if (append)
+            tab_view.getNPages()
+        else switch (config.@"window-new-tab-position") {
             .current => current: {
                 const selected = tab_view.getSelectedPage() orelse
                     break :current tab_view.getNPages();
