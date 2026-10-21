@@ -5327,6 +5327,12 @@ pub fn performBindingAction(self: *Surface, action: input.Binding.Action) !bool 
             {},
         ),
 
+        .copy_tab_link => return try self.rt_app.performAction(
+            .{ .surface = self },
+            .copy_tab_link,
+            {},
+        ),
+
         .set_surface_title => |v| {
             const title = try self.alloc.dupeSentinel(u8, v, 0);
             defer self.alloc.free(title);

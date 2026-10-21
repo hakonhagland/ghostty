@@ -20,4 +20,5 @@ test {
     _ = @import("gtk/portal.zig");
     _ = @import("gtk/scale.zig");
     _ = @import("gtk/session.zig");
+    _ = @import("gtk/tab_link.zig");
 }
