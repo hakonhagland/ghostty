@@ -160,12 +160,10 @@ pub const CommandPalette = extern struct {
     pub fn new() *Self {
         const self = gobject.ext.newInstance(Self, .{});
 
-        // Sink ourselves so that we aren't floating anymore. We'll unref
-        // ourselves when the palette is closed or an action is activated.
-        _ = self.refSink();
-
-        // Bump the ref so that the caller has a reference.
-        return self.ref();
+        // Sink ourselves so that we aren't floating anymore. This reference is
+        // the caller's. The one that keeps the palette alive while its dialog
+        // is on screen is taken by `present`.
+        return self.refSink();
     }
 
     //---------------------------------------------------------------
@@ -794,15 +792,13 @@ pub const CommandPalette = extern struct {
             priv.reopen = null;
             if (priv.window.get()) |window| {
                 defer window.unref();
-
-                // Balance the unref below: showing again means another close is
-                // coming, and that close unrefs once more.
-                _ = self.ref();
                 self.setMode(mode);
                 self.present(window);
             }
         }
 
+        // Drop the reference `present` took for the showing that just ended.
+        // If the palette was shown again above, that showing holds its own.
         self.unref();
     }
 
@@ -1043,6 +1039,18 @@ pub const CommandPalette = extern struct {
     /// again would close it a second time.
     fn present(self: *CommandPalette, window: *Window) void {
         const priv = self.private();
+
+        // The palette keeps itself alive while its dialog is on screen; nothing
+        // else does, because the window only holds a weak reference. Every
+        // showing takes its own reference and `dialogClosed` drops it.
+        //
+        // Taking it here, and not once in `new`, is what makes it safe to show
+        // the same palette twice. Activating "Browse Keybindings" closes the
+        // dialog, which drops the reference at once, and then runs the action,
+        // which finds the palette still alive only because the signal being
+        // emitted holds it. Without a reference of its own, the second showing
+        // is freed while its dialog is still on screen.
+        _ = self.ref();
 
         // Remember where a newly created terminal should go.
         priv.window.set(window);
