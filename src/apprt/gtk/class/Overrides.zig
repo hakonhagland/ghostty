@@ -16,11 +16,17 @@ shell_integration: ?configpkg.Config.ShellIntegration,
 working_directory: ?[:0]const u8,
 title: ?[:0]const u8,
 
+/// Bytes to send to the command once it has started, as if typed. Replaces
+/// the `input` config for this one surface. Not settable from the command
+/// line (see `parse`).
+input: ?[]const u8,
+
 pub const none: Overrides = .{
     .command = null,
     .shell_integration = null,
     .working_directory = null,
     .title = null,
+    .input = null,
 };
 
 pub fn parse(arena_alloc: Allocator, arguments_it: *glib.VariantIter) ParseError!Overrides {
@@ -120,5 +126,6 @@ pub fn parse(arena_alloc: Allocator, arguments_it: *glib.VariantIter) ParseError
         .shell_integration = parsed_shell_integration.@"shell-integration",
         .working_directory = working_directory,
         .title = title,
+        .input = null,
     };
 }

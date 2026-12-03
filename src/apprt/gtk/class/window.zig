@@ -513,6 +513,7 @@ pub const Window = extern struct {
             .shell_integration = overrides.shell_integration,
             .working_directory = overrides.working_directory,
             .title = overrides.title,
+            .input = overrides.input,
         });
     }
 
@@ -912,6 +913,10 @@ pub const Window = extern struct {
     /// nothing from whatever else is on screen; every value it has comes from
     /// the file.
     ///
+    /// `input` is the exception to "from saved state": it is never in the
+    /// file, so a tab restored at launch does not get it. It is for a tab
+    /// opened from outside with a command to run (`app.open-tab`).
+    ///
     /// Returns the tab so the caller can reach its surface, or null in the
     /// case that should never happen where the page holds something other
     /// than a tab.
@@ -920,9 +925,11 @@ pub const Window = extern struct {
         title: ?[:0]const u8 = null,
         project: ?[:0]const u8 = null,
         id: ?[]const u8 = null,
+        input: ?[]const u8 = null,
     }) ?*Tab {
         var overrides: Overrides = .none;
         overrides.working_directory = saved.working_directory;
+        overrides.input = saved.input;
 
         // The file's order is the order the user had. Honoring
         // `window-new-tab-position` here would rewrite it.
@@ -1020,6 +1027,7 @@ pub const Window = extern struct {
                 .shell_integration = overrides.shell_integration,
                 .working_directory = overrides.working_directory,
                 .title = overrides.title,
+                .input = overrides.input,
             },
         );
     }
@@ -1057,6 +1065,7 @@ pub const Window = extern struct {
                 .shell_integration = overrides.shell_integration,
                 .working_directory = overrides.working_directory,
                 .title = overrides.title,
+                .input = overrides.input,
             },
         );
 

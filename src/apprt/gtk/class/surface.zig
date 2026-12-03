@@ -779,6 +779,9 @@ pub const Surface = extern struct {
             command: ?configpkg.Command = null,
             shell_integration: ?configpkg.Config.ShellIntegration = null,
             working_directory: ?[:0]const u8 = null,
+            /// Freed and cleared once the core surface exists, so it can only
+            /// ever be sent once.
+            input: ?[]const u8 = null,
 
             pub const none: @This() = .{};
         } = .none,
@@ -796,6 +799,7 @@ pub const Surface = extern struct {
             .command = if (overrides.command) |c| c.clone(alloc) catch null else null,
             .shell_integration = overrides.shell_integration,
             .working_directory = if (overrides.working_directory) |wd| alloc.dupeSentinel(u8, wd, 0) catch null else null,
+            .input = if (overrides.input) |v| alloc.dupe(u8, v) catch null else null,
         };
         return self;
     }
@@ -2078,6 +2082,10 @@ pub const Surface = extern struct {
         if (priv.overrides.working_directory) |wd| {
             alloc.free(wd);
             priv.overrides.working_directory = null;
+        }
+        if (priv.overrides.input) |v| {
+            alloc.free(v);
+            priv.overrides.input = null;
         }
 
         // Clean up key sequence and key table state
@@ -3714,6 +3722,7 @@ pub const Surface = extern struct {
             try wd_val.finalize(config_alloc);
             config.@"working-directory" = wd_val;
         }
+        if (priv.overrides.input) |v| try applyInputOverride(&config, v);
 
         // Properties that can impact surface init
         if (priv.font_size_request) |size| config.@"font-size" = size.points;
@@ -3748,6 +3757,14 @@ pub const Surface = extern struct {
 
         // Store it!
         priv.core_surface = surface;
+
+        // The startup input is on its way to the shell now. Only drop it here:
+        // if the surface fails to initialize, the next resize tries again.
+        if (priv.overrides.input) |v| {
+            alloc.free(v);
+            priv.overrides.input = null;
+        }
+
         priv.desktop_notifications = .init(surface.id);
 
         // Give the render surface a pointer to the core surface so it
@@ -5073,6 +5090,52 @@ test "computeFraction" {
     try std.testing.expectEqual(1.0, computeFraction(255));
     try std.testing.expectEqual(0.0, computeFraction(0));
     try std.testing.expectEqual(0.5, computeFraction(50));
+}
+
+/// Make `bytes` the startup input of this surface, in place of the `input`
+/// config. Replacing rather than adding: the config's input need not end in a
+/// newline, and would then become part of the command.
+fn applyInputOverride(
+    config: *configpkg.Config,
+    bytes: []const u8,
+) Allocator.Error!void {
+    const alloc = config.arenaAlloc();
+
+    // The "raw" value is in Zig string literal syntax, and is parsed when the
+    // terminal starts.
+    var buf: std.Io.Writer.Allocating = .init(alloc);
+    std.zig.stringEscape(bytes, &buf.writer) catch return error.OutOfMemory;
+
+    // A new list, not a cleared one: `config` is a shallow clone, so the old
+    // list's memory belongs to the application's config, and appending to it
+    // would change the input of every later terminal.
+    config.input = .{};
+    try config.input.list.append(alloc, .{
+        .raw = try buf.toOwnedSliceSentinel(0),
+    });
+}
+
+test "input override" {
+    const testing = std.testing;
+
+    var config = try configpkg.Config.default(testing.allocator);
+    defer config.deinit();
+    try config.input.parseCLI(config.arenaAlloc(), "raw:from the config");
+
+    // A shallow clone, as `initSurface` has.
+    var copy = config.shallowClone(testing.allocator);
+    defer copy.deinit();
+
+    const bytes = "echo 'a b' \"c\" \\d $HOME blåbær €\r";
+    try applyInputOverride(&copy, bytes);
+
+    const parsed = try copy.input.cloneParsed(copy.arenaAlloc());
+    try testing.expectEqual(1, parsed.list.items.len);
+    try testing.expectEqualStrings(bytes, parsed.list.items[0].raw);
+
+    // The original is untouched.
+    try testing.expectEqual(1, config.input.list.items.len);
+    try testing.expectEqualStrings("from the config", config.input.list.items[0].raw);
 }
 
 /// Apply command and shell integration overrides received from the CLI.

@@ -2101,6 +2101,9 @@ pub const Application = extern struct {
         const s_variant_type = glib.ext.VariantType.newFor([:0]const u8);
         defer s_variant_type.free();
 
+        const ss_variant_type = glib.VariantType.new("(ss)");
+        defer ss_variant_type.free();
+
         const actions = [_]ext.actions.Action(Self){
             .init("new-window", actionNewWindow, null),
             .init("new-window-command", actionNewWindow, as_variant_type),
@@ -2108,6 +2111,7 @@ pub const Application = extern struct {
             .init("open-config", actionOpenConfig, s_variant_type),
             .init("present-surface", actionPresentSurface, t_variant_type),
             .init("focus-tab", actionFocusTab, s_variant_type),
+            .init("open-tab", actionOpenTab, ss_variant_type),
             .init("quit", actionQuit, null),
             .init("reload-config", actionReloadConfig, null),
             .init("toggle-quick-terminal", actionToggleQuickTerminal, null),
@@ -2509,6 +2513,7 @@ pub const Application = extern struct {
                 .shell_integration = o.shell_integration,
                 .working_directory = o.working_directory,
                 .title = o.title,
+                .input = o.input,
             } else .none,
         ) catch |err| {
             log.warn("unable to create new window: {t}", .{err});
@@ -2590,6 +2595,7 @@ pub const Application = extern struct {
                     .shell_integration = overrides.shell_integration,
                     .working_directory = overrides.working_directory,
                     .title = overrides.title,
+                    .input = overrides.input,
                 },
             )) {
                 log.warn("new-tab: unable to create tab", .{});
@@ -2603,6 +2609,7 @@ pub const Application = extern struct {
                     .shell_integration = overrides.shell_integration,
                     .working_directory = overrides.working_directory,
                     .title = overrides.title,
+                    .input = overrides.input,
                 },
             ) catch |err| {
                 log.warn("new-tab: unable to create new window: {t}", .{err});
@@ -2679,16 +2686,60 @@ pub const Application = extern struct {
 
         var len: usize = undefined;
         const buf = parameter.getString(&len);
-        self.focusTabLink(buf[0..len]);
+        self.focusTabLink(buf[0..len], null);
     }
 
-    fn focusTabLink(self: *Self, target: []const u8) void {
+    /// `app.open-tab`: like `app.focus-tab`, with a command to run if the tab
+    /// has to be opened. The parameter is `(link, command)`. The command is
+    /// typed into the new tab's shell, followed by Enter. A tab that exists
+    /// already is only brought to the front, and nothing is typed in it.
+    ///
+    /// The command is an argument of its own, and never part of the link:
+    /// links sit in notes and get pasted around, and opening one must not be
+    /// able to run anything.
+    fn actionOpenTab(
+        _: *gio.SimpleAction,
+        parameter_: ?*glib.Variant,
+        self: *Self,
+    ) callconv(.c) void {
+        const parameter = parameter_ orelse {
+            log.warn("no parameter provided to app.open-tab action", .{});
+            return;
+        };
+
+        const ss_variant_type = glib.VariantType.new("(ss)");
+        defer ss_variant_type.free();
+        if (parameter.isOfType(ss_variant_type) == 0) {
+            log.warn("parameter to app.open-tab action is of type '{s}' not '(ss)'", .{
+                parameter.getTypeString(),
+            });
+            return;
+        }
+
+        const link = parameter.getChildValue(0);
+        defer link.unref();
+        const command = parameter.getChildValue(1);
+        defer command.unref();
+
+        var link_len: usize = undefined;
+        const link_buf = link.getString(&link_len);
+        var command_len: usize = undefined;
+        const command_buf = command.getString(&command_len);
+        self.focusTabLink(
+            link_buf[0..link_len],
+            if (command_len > 0) command_buf[0..command_len] else null,
+        );
+    }
+
+    /// Bring the tab that the link `target` names to the front, or open it
+    /// again. `command` is typed into the tab only in the second case.
+    fn focusTabLink(self: *Self, target: []const u8, command: ?[]const u8) void {
         var arena_state: std.heap.ArenaAllocator = .init(self.allocator());
         defer arena_state.deinit();
         const arena = arena_state.allocator();
 
         const fields = tab_link.parse(arena, target) catch |err| {
-            log.warn("app.focus-tab: cannot parse link err={} link={s}", .{ err, target });
+            log.warn("tab link: cannot parse link err={} link={s}", .{ err, target });
             return;
         };
 
@@ -2716,8 +2767,8 @@ pub const Application = extern struct {
             }
         }
 
-        self.reopenTab(arena, fields) catch |err| {
-            log.warn("app.focus-tab: cannot reopen tab err={}", .{err});
+        self.reopenTab(arena, fields, command) catch |err| {
+            log.warn("tab link: cannot reopen tab err={}", .{err});
         };
     }
 
@@ -2780,8 +2831,14 @@ pub const Application = extern struct {
 
     /// Open the tab a link describes, in the window with the link's name if
     /// there is one, otherwise in the most recently used window. It gets the
-    /// link's id, so the same link finds it from now on.
-    fn reopenTab(self: *Self, arena: Allocator, fields: tab_link.Fields) !void {
+    /// link's id, so the same link finds it from now on. If there is a
+    /// `command`, it is typed into the tab's shell, followed by Enter.
+    fn reopenTab(
+        self: *Self,
+        arena: Allocator,
+        fields: tab_link.Fields,
+        command: ?[]const u8,
+    ) !void {
         var target: ?*Window = null;
         var it: ?*glib.List = self.as(gtk.Application).getWindows();
         while (it) |node| : (it = node.f_next) {
@@ -2800,7 +2857,7 @@ pub const Application = extern struct {
         }
 
         const window = target orelse {
-            log.warn("app.focus-tab: no window to open the tab in", .{});
+            log.warn("tab link: no window to open the tab in", .{});
             return;
         };
 
@@ -2809,6 +2866,8 @@ pub const Application = extern struct {
             .title = try dupeOptZ(arena, fields.title),
             .project = try dupeOptZ(arena, fields.project),
             .id = fields.id,
+            // A carriage return is what the Enter key sends.
+            .input = if (command) |c| try std.mem.concat(arena, u8, &.{ c, "\r" }) else null,
         }) orelse return;
 
         // `restoreTab` has selected the new tab already.
@@ -3393,6 +3452,7 @@ const Action = struct {
                     .shell_integration = overrides.shell_integration,
                     .working_directory = overrides.working_directory,
                     .title = overrides.title,
+                    .input = overrides.input,
                 });
                 return true;
             },
@@ -3419,6 +3479,7 @@ const Action = struct {
                 .shell_integration = overrides.shell_integration,
                 .working_directory = overrides.working_directory,
                 .title = overrides.title,
+                .input = overrides.input,
             },
         );
     }
@@ -3446,6 +3507,7 @@ const Action = struct {
             .shell_integration = overrides.shell_integration,
             .working_directory = overrides.working_directory,
             .title = overrides.title,
+            .input = overrides.input,
         });
 
         // Estimate the initial window size before presenting so the window
@@ -3507,6 +3569,7 @@ const Action = struct {
                     .title = title,
                     .shell_integration = null,
                     .working_directory = null,
+                    .input = null,
                 }) catch |err| {
                     log.warn("unable to create new window: {t}", .{err});
                     return false;

@@ -223,6 +223,7 @@ pub const SplitTree = extern struct {
             .shell_integration = overrides.shell_integration,
             .working_directory = overrides.working_directory,
             .title = overrides.title,
+            .input = overrides.input,
         });
         defer surface.unref();
         _ = surface.refSink();
