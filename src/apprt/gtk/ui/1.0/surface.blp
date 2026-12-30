@@ -23,7 +23,9 @@ Overlay terminal_page {
     GraphicsOffload graphics_offload {
       hexpand: true;
       vexpand: true;
-      enabled: enabled;
+      // GTK without 2d479747 leaks a Wayland object per hidden terminal and
+      // frame, which ends in a crash.
+      enabled: disabled;
 
       child: $GhosttyRenderSurface render_surface {
         realize => $render_surface_realize();
